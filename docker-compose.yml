@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_password_change_me
+      POSTGRES_DB: appdb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  api:
+    build:
+      context: ./server
+    environment:
+      PORT: 8787
+      DATABASE_URL: postgresql://app:app_password_change_me@db:5432/appdb
+      JWT_SECRET: change_me_long_random_string
+      APP_PUBLIC_URL: http://localhost
+      CORS_ORIGIN: http://localhost
+      OXAPAY_MERCHANT_KEY: ""
+      OXAPAY_SANDBOX: "true"
+      MAILEROO_API_KEY: ""
+      MAILEROO_FROM_EMAIL: ""
+      MAILEROO_FROM_NAME: "Store"
+      EASYPOST_API_KEY: ""
+    depends_on:
+      - db
+    ports:
+      - "8787:8787"
+    volumes:
+      - uploads_data:/app/uploads   # ✅ add this
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+
+volumes:
+  postgres_data:
+  uploads_data:   # ✅ add this
