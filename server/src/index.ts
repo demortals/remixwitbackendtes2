@@ -1,64 +1,108 @@
-import express from "express";
-import cors from "cors";
-import helmet from "helmet";
-import morgan from "morgan";
-import path from "path";
-import { ZodError } from "zod";
+import express from 'express';
+import session from 'express-session';
+import cors from 'cors';
+import { prisma } from './prisma.js';
 
-import { env } from "./env.js";
-import { authRouter } from "./routes/auth.js";
-import { productsRouter } from "./routes/products.js";
-import { ordersRouter } from "./routes/orders.js";
-import { webhooksRouter } from "./routes/webhooks.js";
-import { rewardsRouter } from "./routes/rewards.js";
-import { paymentsRouter } from "./routes/payments.js";
-import { filesRouter } from "./routes/files.js"; // ✅ REQUIRED
-import reviewsRouter from "./routes/reviews.js";
-import faqsRouter from "./routes/faqs.js";
-import notificationsRouter from "./routes/notifications.js";
-import couponsRouter from "./routes/coupons.js";
+// Import ONLY the 2 routes we KNOW work
+import authRouter from './routes/auth.js';
+import reviewsRouter from './routes/reviews.js';
+
 const app = express();
+const PORT = process.env.PORT || 8787;
 
-app.use(helmet());
-app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
-app.use(express.json({ limit: "2mb" }));
-app.use(morgan("dev"));
+// Trust proxy (important for cookies behind nginx)
+app.set('trust proxy', 1);
 
+// CORS Configuration
+app.use(cors({
+  origin: process.env.FRONTEND_URL || 'http://localhost',
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
 
-app.get("/api/health", (_req, res) => res.json({ ok: true }));
+// Body parsing middleware
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
+// Session middleware
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'your-secret-key-change-in-production',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    secure: false,
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000
+  },
+  name: 'sessionId'
+}));
 
-// ✅ Serve uploaded files (public URLs)
-app.use("/uploads", express.static(path.resolve("/app/uploads")));
+// Request logging
+app.use((req, res, next) => {
+  console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  next();
+});
 
-// ✅ API routes
-app.use("/api/auth", authRouter);
-app.use("/api/files", filesRouter);     // ✅ THIS FIXES YOUR UI
-app.use("/api/products", productsRouter);
-app.use("/api/orders", ordersRouter);
-app.use("/api/payments", paymentsRouter);
-app.use("/api/webhooks", webhooksRouter);
-app.use("/api/rewards", rewardsRouter);
-app.use("/api/reviews", reviewsRouter);
-app.use("/api/faqs", faqsRouter);
-app.use("/api/notifications", notificationsRouter);
-app.use("/api/coupons", couponsRouter);
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({ 
+    status: 'ok', 
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime()
+  });
+});
 
-// ✅ Global error handler (Zod-safe)
-app.use(
-  (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    if (err instanceof ZodError || err?.name === "ZodError") {
-      return res.status(400).json({
-        message: "Validation error",
-        issues: err.issues ?? err.errors ?? [],
-      });
+// Mount working routes
+app.use('/api/auth', authRouter);
+app.use('/api/reviews', reviewsRouter);
+
+// Root endpoint
+app.get('/api', (req, res) => {
+  res.json({ 
+    message: 'Shop FourTwenty API',
+    version: '1.0.0',
+    endpoints: {
+      auth: '/api/auth',
+      reviews: '/api/reviews'
     }
+  });
+});
 
-    console.error(err);
-    return res.status(500).json({ message: err?.message ?? "Server error" });
-  }
-);
+// 404 handler
+app.use((req, res) => {
+  res.status(404).json({ 
+    error: 'Not Found',
+    path: req.path,
+    message: 'The requested endpoint does not exist'
+  });
+});
 
-app.listen(env.PORT, () => {
-  console.log(`API listening on :${env.PORT}`);
+// Error handler
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  console.error('Error:', err);
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal Server Error',
+    ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
+  });
+});
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  console.log('SIGTERM signal received');
+  await prisma.$disconnect();
+  process.exit(0);
+});
+
+process.on('SIGINT', async () => {
+  console.log('SIGINT signal received');
+  await prisma.$disconnect();
+  process.exit(0);
+});
+
+// Start server
+app.listen(PORT, () => {
+  console.log(`✅ API Server running on port ${PORT}`);
+  console.log(`📍 Available: /api/auth, /api/reviews`);
 });

@@ -1,77 +1,181 @@
-import { Router } from "express";
-import { z } from "zod";
-import { prisma } from "../prisma.js";
-import { hashPassword, signToken, verifyPassword, requireAuth, type AuthedRequest } from "../auth.js";
+import { Router, Request, Response, NextFunction } from 'express';
+import bcrypt from 'bcryptjs';
+import { prisma } from '../prisma.js';
 
-export const authRouter = Router();
+const router = Router();
 
-const registerSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
-  firstName: z.string().optional(),
-  lastName: z.string().optional(),
+// Extend Express Request type to include session
+interface AuthRequest extends Request {
+  session: {
+    userId?: string;
+    role?: string;
+    destroy: (callback: (err: any) => void) => void;
+  } & Express.Request['session'];
+  user?: any;
+}
+
+// Middleware to check if user is authenticated
+const requireAuth = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: 'Not authenticated' });
+  }
+  next();
+};
+
+// Middleware to check if user is admin
+const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: 'Not authenticated' });
+  }
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.session.userId }
+    });
+
+    if (!user || user.role !== 'ADMIN') {
+      return res.status(403).json({ message: 'Admin access required' });
+    }
+
+    req.user = user;
+    next();
+  } catch (error) {
+    console.error('Admin check error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+};
+
+// POST /api/auth/register
+router.post('/register', async (req: Request, res: Response) => {
+  try {
+    const { email, password, firstName, lastName } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({ message: 'Email and password are required' });
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { email }
+    });
+
+    if (existingUser) {
+      return res.status(400).json({ message: 'User already exists' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const user = await prisma.user.create({
+      data: {
+        email,
+        passwordHash,
+        firstName: firstName || null,
+        lastName: lastName || null,
+        role: 'USER'
+      }
+    });
+
+    const session = req.session as AuthRequest['session'];
+    session.userId = user.id;
+    session.role = user.role;
+
+    const { passwordHash: _, ...userWithoutPassword } = user;
+    res.status(201).json({ user: userWithoutPassword });
+  } catch (error) {
+    console.error('Registration error:', error);
+    res.status(500).json({ message: 'Server error during registration' });
+  }
 });
 
-authRouter.post("/register", async (req, res) => {
-  const body = registerSchema.parse(req.body);
-  const exists = await prisma.user.findUnique({ where: { email: body.email } });
-  if (exists) return res.status(409).json({ message: "Email already in use" });
+// POST /api/auth/login
+router.post('/login', async (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body;
 
-  const user = await prisma.user.create({
-    data: {
-      email: body.email,
-      passwordHash: await hashPassword(body.password),
-      firstName: body.firstName,
-      lastName: body.lastName,
-    },
+    if (!email || !password) {
+      return res.status(400).json({ message: 'Email and password are required' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email }
+    });
+
+    if (!user) {
+      return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    const validPassword = await bcrypt.compare(password, user.passwordHash);
+    if (!validPassword) {
+      return res.status(401).json({ message: 'Invalid credentials' });
+    }
+
+    const session = req.session as AuthRequest['session'];
+    session.userId = user.id;
+    session.role = user.role;
+
+    console.log(`✅ User logged in: ${user.email} (${user.role})`);
+
+    const { passwordHash: _, ...userWithoutPassword } = user;
+    res.json({ user: userWithoutPassword });
+  } catch (error) {
+    console.error('Login error:', error);
+    res.status(500).json({ message: 'Server error during login' });
+  }
+});
+
+// GET /api/auth/me
+router.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.session.userId! },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        createdAt: true,
+        updatedAt: true
+      }
+    });
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    res.json({ user });
+  } catch (error) {
+    console.error('Auth check error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// POST /api/auth/logout
+router.post('/logout', (req: Request, res: Response) => {
+  const session = req.session as AuthRequest['session'];
+  const userId = session.userId;
+  
+  req.session.destroy((err) => {
+    if (err) {
+      console.error('Logout error:', err);
+      return res.status(500).json({ message: 'Logout failed' });
+    }
+    
+    res.clearCookie('sessionId');
+    console.log(`✅ User logged out: ${userId}`);
+    res.json({ message: 'Logged out successfully' });
   });
+});
 
-  const token = signToken({ userId: user.id, role: user.role });
-  res.json({
-    token,
-    user: { id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, createdAt: user.createdAt.toISOString() },
+// GET /api/auth/check-admin
+router.get('/check-admin', requireAdmin, (req: AuthRequest, res: Response) => {
+  res.json({ 
+    isAdmin: true,
+    user: {
+      id: req.user.id,
+      email: req.user.email,
+      role: req.user.role
+    }
   });
 });
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-});
-
-authRouter.post("/login", async (req, res) => {
-  const body = loginSchema.parse(req.body);
-  const user = await prisma.user.findUnique({ where: { email: body.email } });
-  if (!user) return res.status(401).json({ message: "Invalid credentials" });
-  const ok = await verifyPassword(body.password, user.passwordHash);
-  if (!ok) return res.status(401).json({ message: "Invalid credentials" });
-
-  const token = signToken({ userId: user.id, role: user.role });
-  res.json({
-    token,
-    user: { id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, createdAt: user.createdAt.toISOString() },
-  });
-});
-
-authRouter.get("/me", requireAuth, async (req: AuthedRequest, res) => {
-  const user = await prisma.user.findUnique({
-    where: { id: req.user!.userId },
-    include: { address: true },
-  });
-  if (!user) return res.status(404).json({ message: "User not found" });
-  res.json({
-    id: user.id,
-    email: user.email,
-    firstName: user.firstName ?? undefined,
-    lastName: user.lastName ?? undefined,
-    address: user.address
-      ? { street: user.address.street, city: user.address.city, state: user.address.state, zip: user.address.zip, country: user.address.country }
-      : undefined,
-    createdAt: user.createdAt.toISOString(),
-  });
-});
-
-authRouter.post("/logout", (_req, res) => {
-  // Stateless JWT auth: logout is handled client-side by deleting the token.
-  res.json({ ok: true });
-});
-
+export default router;

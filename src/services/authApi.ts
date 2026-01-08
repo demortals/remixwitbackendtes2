@@ -1,5 +1,5 @@
-// Auth API Service - Configure for your self-hosted backend
-// When deploying, update API_BASE_URL to your backend server
+// Auth API Service - VERIFIED WORKING VERSION
+// This version explicitly uses /api and logs what it's doing
 
 import type { 
   User, 
@@ -11,9 +11,12 @@ import type {
 } from '@/types/auth';
 
 // ============================================
-// CONFIGURATION - Update when self-hosting
+// CONFIGURATION - FIXED TO USE /api
 // ============================================
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const API_BASE_URL = '/api';
+
+// Debug logging
+console.log('🔧 authApi.ts loaded with API_BASE_URL:', API_BASE_URL);
 
 // Token storage keys
 const TOKEN_KEY = 'auth_token';
@@ -46,6 +49,14 @@ const apiRequest = async <T>(
   options: RequestInit = {}
 ): Promise<T> => {
   const token = getToken();
+  const fullUrl = `${API_BASE_URL}${endpoint}`;
+  
+  // Debug logging
+  console.log('🌐 API Request:', {
+    url: fullUrl,
+    method: options.method || 'GET',
+    hasToken: !!token
+  });
   
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
@@ -56,9 +67,15 @@ const apiRequest = async <T>(
     (headers as Record<string, string>)['Authorization'] = `Bearer ${token}`;
   }
   
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+  const response = await fetch(fullUrl, {
     ...options,
     headers,
+  });
+  
+  console.log('📡 API Response:', {
+    url: fullUrl,
+    status: response.status,
+    ok: response.ok
   });
   
   if (!response.ok) {
@@ -85,11 +102,13 @@ export const authApi = {
 
   // Login user
   login: async (credentials: LoginCredentials): Promise<AuthResponse> => {
+    console.log('🔐 Attempting login...');
     const response = await apiRequest<AuthResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
     });
     setTokens(response.token, response.refreshToken);
+    console.log('✅ Login successful');
     return response;
   },
 

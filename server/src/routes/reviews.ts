@@ -1,91 +1,208 @@
-import { Router } from "express";
-import { z } from "zod";
-import { prisma } from "../prisma.js";
+import { Router, Request, Response } from 'express';
+import { prisma } from '../prisma.js';
 
 const router = Router();
 
-const CreateReviewSchema = z.object({
-  productId: z.string().cuid().nullable().optional(),
-  initials: z.string().min(1).max(10),
-  comment: z.string().min(1).max(2000),
-  rating: z.number().int().min(1).max(5),
-  featured: z.boolean().optional().default(false),
-});
-
-const UpdateReviewSchema = CreateReviewSchema.partial().extend({
-  productId: z.string().cuid().nullable().optional(),
-});
-
-router.get("/", async (req, res) => {
+// GET /api/reviews - Get all reviews (with optional product filter)
+router.get('/', async (req: Request, res: Response) => {
   try {
-    const productId = typeof req.query.productId === "string" ? req.query.productId : undefined;
-
+    const { productId } = req.query;
+    
+    const where = productId ? { productId: productId as string } : {};
+    
     const reviews = await prisma.review.findMany({
-      where: productId ? { productId } : undefined,
-      orderBy: [{ featured: "desc" }, { createdAt: "desc" }],
+      where,
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            image: true
+          }
+        }
+      },
+      orderBy: {
+        createdAt: 'desc'
+      }
     });
 
     res.json(reviews);
-  } catch (err) {
-    console.error("GET /api/reviews failed:", err);
-    res.status(500).json({ error: "Failed to load reviews" });
+  } catch (error) {
+    console.error('Get reviews error:', error);
+    res.status(500).json({ message: 'Failed to fetch reviews' });
   }
 });
 
-router.post("/", async (req, res) => {
+// GET /api/reviews/product/:productId - Get reviews for a specific product
+router.get('/product/:productId', async (req: Request, res: Response) => {
   try {
-    const data = CreateReviewSchema.parse(req.body);
+    const { productId } = req.params;
 
-    const created = await prisma.review.create({
-      data: {
-        productId: data.productId ?? null,
-        initials: data.initials,
-        comment: data.comment,
-        rating: data.rating,
-        featured: data.featured ?? false,
-      },
+    const reviews = await prisma.review.findMany({
+      where: { productId },
+      orderBy: {
+        createdAt: 'desc'
+      }
     });
 
-    res.status(201).json(created);
-  } catch (err) {
-    console.error("POST /api/reviews failed:", err);
-    res.status(400).json({ error: "Failed to create review" });
+    res.json(reviews);
+  } catch (error) {
+    console.error('Get product reviews error:', error);
+    res.status(500).json({ message: 'Failed to fetch product reviews' });
   }
 });
 
-router.put("/:id", async (req, res) => {
+// GET /api/reviews/featured - Get featured reviews
+router.get('/featured', async (req: Request, res: Response) => {
   try {
-    const id = z.string().cuid().parse(req.params.id);
-    const data = UpdateReviewSchema.parse(req.body);
+    const reviews = await prisma.review.findMany({
+      where: { featured: true },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            image: true
+          }
+        }
+      },
+      orderBy: {
+        createdAt: 'desc'
+      }
+    });
 
-    const updated = await prisma.review.update({
+    res.json(reviews);
+  } catch (error) {
+    console.error('Get featured reviews error:', error);
+    res.status(500).json({ message: 'Failed to fetch featured reviews' });
+  }
+});
+
+// GET /api/reviews/:id - Get single review
+router.get('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    const review = await prisma.review.findUnique({
       where: { id },
-      data: {
-        ...(data.productId !== undefined ? { productId: data.productId } : {}),
-        ...(data.initials !== undefined ? { initials: data.initials } : {}),
-        ...(data.comment !== undefined ? { comment: data.comment } : {}),
-        ...(data.rating !== undefined ? { rating: data.rating } : {}),
-        ...(data.featured !== undefined ? { featured: data.featured } : {}),
-      },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            image: true
+          }
+        }
+      }
     });
 
-    res.json(updated);
-  } catch (err) {
-    console.error("PUT /api/reviews/:id failed:", err);
-    res.status(400).json({ error: "Failed to update review" });
+    if (!review) {
+      return res.status(404).json({ message: 'Review not found' });
+    }
+
+    res.json(review);
+  } catch (error) {
+    console.error('Get review error:', error);
+    res.status(500).json({ message: 'Failed to fetch review' });
   }
 });
 
-router.delete("/:id", async (req, res) => {
+// POST /api/reviews - Create new review
+router.post('/', async (req: Request, res: Response) => {
   try {
-    const id = z.string().cuid().parse(req.params.id);
+    const { productId, rating, comment, initials, featured } = req.body;
 
-    await prisma.review.delete({ where: { id } });
+    // Validation
+    if (!rating) {
+      return res.status(400).json({ message: 'Rating is required' });
+    }
 
-    res.status(204).send();
-  } catch (err) {
-    console.error("DELETE /api/reviews/:id failed:", err);
-    res.status(400).json({ error: "Failed to delete review" });
+    if (rating < 1 || rating > 5) {
+      return res.status(400).json({ message: 'Rating must be between 1 and 5' });
+    }
+
+    // Create review
+    const review = await prisma.review.create({
+      data: {
+        productId: productId || null,
+        rating,
+        comment: comment || '',
+        initials: initials || 'Anonymous',
+        featured: featured || false
+      },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            image: true
+          }
+        }
+      }
+    });
+
+    res.status(201).json(review);
+  } catch (error) {
+    console.error('Create review error:', error);
+    res.status(500).json({ message: 'Failed to create review' });
+  }
+});
+
+// PUT /api/reviews/:id - Update review
+router.put('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { rating, comment, initials, featured, productId } = req.body;
+
+    // Validate rating if provided
+    if (rating !== undefined && (rating < 1 || rating > 5)) {
+      return res.status(400).json({ message: 'Rating must be between 1 and 5' });
+    }
+
+    // Build update data
+    const data: any = {};
+    if (rating !== undefined) data.rating = rating;
+    if (comment !== undefined) data.comment = comment;
+    if (initials !== undefined) data.initials = initials;
+    if (featured !== undefined) data.featured = featured;
+    if (productId !== undefined) data.productId = productId;
+
+    // Update review
+    const review = await prisma.review.update({
+      where: { id },
+      data,
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            image: true
+          }
+        }
+      }
+    });
+
+    res.json(review);
+  } catch (error) {
+    console.error('Update review error:', error);
+    res.status(500).json({ message: 'Failed to update review' });
+  }
+});
+
+// DELETE /api/reviews/:id - Delete review
+router.delete('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    // Delete review
+    await prisma.review.delete({
+      where: { id }
+    });
+
+    res.json({ message: 'Review deleted successfully' });
+  } catch (error) {
+    console.error('Delete review error:', error);
+    res.status(500).json({ message: 'Failed to delete review' });
   }
 });
 

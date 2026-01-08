@@ -1,44 +1,60 @@
-import jwt from "jsonwebtoken";
-import bcrypt from "bcryptjs";
-import { env } from "./env.js";
-import type { Request, Response, NextFunction } from "express";
+import { Request, Response, NextFunction } from 'express';
+import { Session } from 'express-session';
+import { prisma } from './prisma.js';
 
-export type JwtUser = { userId: string; role: "USER" | "ADMIN" };
-
-export function signToken(payload: JwtUser): string {
-  return jwt.sign(payload, env.JWT_SECRET, { expiresIn: "7d" });
-}
-
-export function verifyToken(token: string): JwtUser {
-  return jwt.verify(token, env.JWT_SECRET) as JwtUser;
-}
-
-export async function hashPassword(password: string): Promise<string> {
-  const salt = await bcrypt.genSalt(10);
-  return bcrypt.hash(password, salt);
-}
-
-export async function verifyPassword(password: string, hash: string): Promise<boolean> {
-  return bcrypt.compare(password, hash);
-}
-
-export interface AuthedRequest extends Request {
-  user?: JwtUser;
-}
-
-export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const auth = req.headers.authorization;
-  if (!auth?.startsWith("Bearer ")) return res.status(401).json({ message: "Unauthorized" });
-  try {
-    req.user = verifyToken(auth.slice("Bearer ".length));
-    return next();
-  } catch {
-    return res.status(401).json({ message: "Invalid token" });
+// Extend session data
+declare module 'express-session' {
+  interface SessionData {
+    userId?: string;
+    role?: string;
   }
 }
 
-export function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
-  if (!req.user) return res.status(401).json({ message: "Unauthorized" });
-  if (req.user.role !== "ADMIN") return res.status(403).json({ message: "Forbidden" });
-  return next();
+// Extend Express Request type to include user
+export interface AuthedRequest extends Request {
+  user?: {
+    id: string;
+    email: string;
+    role: string;
+    firstName: string | null;
+    lastName: string | null;
+  };
 }
+
+// Middleware to check if user is authenticated
+export const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: 'Not authenticated' });
+  }
+  next();
+};
+
+// Middleware to check if user is admin
+export const requireAdmin = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: 'Not authenticated' });
+  }
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.session.userId },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        firstName: true,
+        lastName: true
+      }
+    });
+
+    if (!user || user.role !== 'ADMIN') {
+      return res.status(403).json({ message: 'Admin access required' });
+    }
+
+    req.user = user;
+    next();
+  } catch (error) {
+    console.error('Admin check error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+};

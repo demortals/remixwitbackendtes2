@@ -1,29 +1,37 @@
-FROM node:20-bookworm-slim AS deps
-WORKDIR /app
-RUN apt-get update -y && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY package.json package-lock.json* bun.lockb* ./
-RUN npm ci --omit=dev
+FROM node:18-alpine
 
-FROM node:20-bookworm-slim AS build
+# Install OpenSSL 3 for Prisma
+RUN apk add --no-cache openssl openssl-dev
+
+# Set working directory
 WORKDIR /app
-RUN apt-get update -y && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY package.json package-lock.json* bun.lockb* ./
+
+# Copy package files
+COPY package*.json ./
+COPY tsconfig.json ./
+COPY prisma ./prisma/
+
+# Install ALL dependencies (including devDependencies for build)
 RUN npm ci
-COPY prisma ./prisma
+
+# Generate Prisma Client
 RUN npx prisma generate
-COPY tsconfig.json ./tsconfig.json
+
+# Copy source code
 COPY src ./src
+
+# Build TypeScript
 RUN npm run build
 
-FROM node:20-bookworm-slim
-WORKDIR /app
-RUN apt-get update -y && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-ENV NODE_ENV=production
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=build /app/node_modules/@prisma ./node_modules/@prisma
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/prisma ./prisma
-COPY package.json ./package.json
+# Remove devDependencies (keep only production deps)
+RUN npm prune --production
+
+# Expose API port
 EXPOSE 8787
-CMD ["node","dist/index.js"]
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:8787/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+
+# Start command
+CMD ["npm", "start"]

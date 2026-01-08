@@ -1,46 +1,90 @@
+version: '3.8'
+
 services:
-  db:
-    image: postgres:16-alpine
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: shopfourtwenty_db
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: app
-      POSTGRES_PASSWORD: app_password_change_me
-      POSTGRES_DB: appdb
+      POSTGRES_DB: shopfourtwenty
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
+  # Backend API Server
   api:
     build:
       context: ./server
-    environment:
-      PORT: 8787
-      DATABASE_URL: postgresql://app:app_password_change_me@db:5432/appdb
-      JWT_SECRET: change_me_long_random_string
-      APP_PUBLIC_URL: http://localhost
-      CORS_ORIGIN: http://localhost
-      OXAPAY_MERCHANT_KEY: ""
-      OXAPAY_SANDBOX: "true"
-      MAILEROO_API_KEY: ""
-      MAILEROO_FROM_EMAIL: ""
-      MAILEROO_FROM_NAME: "Store"
-      EASYPOST_API_KEY: ""
-    depends_on:
-      - db
+      dockerfile: Dockerfile
+    container_name: shopfourtwenty_api
+    restart: unless-stopped
     ports:
       - "8787:8787"
+    environment:
+      # Database
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/shopfourtwenty
+      
+      # Session
+      SESSION_SECRET: ${SESSION_SECRET:-change-this-in-production}
+      
+      # Environment
+      NODE_ENV: production
+      PORT: 8787
+      
+      # CORS
+      FRONTEND_URL: http://localhost
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Updated command for TypeScript build
+    command: >
+      sh -c "
+        echo 'Waiting for postgres...' &&
+        sleep 10 &&
+        echo 'Running migrations...' &&
+        npx prisma migrate deploy &&
+        echo 'Seeding database...' &&
+        npm run seed &&
+        echo 'Starting API server...' &&
+        npm start
+      "
     volumes:
-      - uploads_data:/app/uploads   # ✅ add this
+      - ./server:/app
+      - /app/node_modules
+      - /app/dist
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8787/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
+  # Nginx Reverse Proxy
   web:
     build:
       context: .
       dockerfile: Dockerfile.web
-    depends_on:
-      - api
+    container_name: shopfourtwenty_web
+    restart: unless-stopped
     ports:
       - "80:80"
+    depends_on:
+      - api
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
 
 volumes:
   postgres_data:
-  uploads_data:   # ✅ add this
+    driver: local
+
+networks:
+  default:
+    name: shopfourtwenty_network
